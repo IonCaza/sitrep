@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sitrep}
+      POSTGRES_USER: ${POSTGRES_USER:-sitrep}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sitrep}
+    ports:
+      - "${SITREP_POSTGRES_PORT:-15432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sitrep}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${SITREP_REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  server:
+    build: .
+    command: uvicorn sitrep.server:app --host 0.0.0.0 --port 8000 --reload
+    ports:
+      - "${SITREP_API_PORT:-18000}:8000"
+    environment:
+      SITREP_DATABASE_URL: ${SITREP_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-sitrep}:${POSTGRES_PASSWORD:-sitrep}@postgres:5432/${POSTGRES_DB:-sitrep}}
+      SITREP_REDIS_URL: ${SITREP_REDIS_URL:-redis://redis:6379/0}
+      SITREP_CELERY_BROKER_URL: ${SITREP_CELERY_BROKER_URL:-redis://redis:6379/1}
+      SITREP_CORS_ORIGINS: ${SITREP_CORS_ORIGINS:-http://localhost:${SITREP_FRONTEND_PORT:-13000},http://localhost:5173}
+      SITREP_SERVER_PORT: "8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./src:/app/src
+
+  worker:
+    build: .
+    command: celery -A sitrep.workers.celery_app worker --loglevel=info --beat
+    environment:
+      SITREP_DATABASE_URL: ${SITREP_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-sitrep}:${POSTGRES_PASSWORD:-sitrep}@postgres:5432/${POSTGRES_DB:-sitrep}}
+      SITREP_REDIS_URL: ${SITREP_REDIS_URL:-redis://redis:6379/0}
+      SITREP_CELERY_BROKER_URL: ${SITREP_CELERY_BROKER_URL:-redis://redis:6379/1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./src:/app/src
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "${SITREP_FRONTEND_PORT:-13000}:${SITREP_FRONTEND_PORT:-13000}"
+    environment:
+      VITE_BACKEND_URL: http://server:8000
+      VITE_DEV_PORT: "${SITREP_FRONTEND_PORT:-13000}"
+    depends_on:
+      - server
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/index.html:/app/index.html
+      - ./frontend/vite.config.ts:/app/vite.config.ts
+
+volumes:
+  pgdata:

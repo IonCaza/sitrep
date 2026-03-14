@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Sitrep post-commit hook: notify central server of new commits.
+# Install via: hooks/install.sh or manually:
+#   git config core.hooksPath .githooks && cp hooks/post-commit .githooks/
+
+set -euo pipefail
+
+SITREP_URL="${SITREP_URL:-}"
+SITREP_PROJECT="${SITREP_PROJECT:-}"
+
+if [ -z "$SITREP_URL" ]; then
+    if [ -f ".sitrep.yaml" ]; then
+        SITREP_URL=$(grep 'server_url:' .sitrep.yaml | awk '{print $2}' | tr -d '"' | tr -d "'")
+        SITREP_PROJECT=$(grep 'project_id:' .sitrep.yaml | awk '{print $2}' | tr -d '"' | tr -d "'")
+    fi
+fi
+
+if [ -z "$SITREP_URL" ]; then
+    exit 0
+fi
+
+SHA=$(git rev-parse HEAD)
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+AUTHOR=$(git log -1 --format='%an')
+MESSAGE=$(git log -1 --format='%s')
+FILES_CHANGED=$(git diff-tree --no-commit-id --name-only -r HEAD | jq -R . | jq -s .)
+REPO_URL=$(git remote get-url origin 2>/dev/null || echo "")
+
+PAYLOAD=$(cat <<EOF
+{
+    "project_id": "${SITREP_PROJECT:-default}",
+    "sha": "$SHA",
+    "branch": "$BRANCH",
+    "author": "$AUTHOR",
+    "message": $(echo "$MESSAGE" | jq -R .),
+    "files_changed": $FILES_CHANGED,
+    "repo_url": "$REPO_URL"
+}
+EOF
+)
+
+curl -s -X POST "${SITREP_URL}/api/hooks/commit" \
+    -H "Content-Type: application/json" \
+    -d "$PAYLOAD" \
+    --max-time 5 \
+    >/dev/null 2>&1 || true

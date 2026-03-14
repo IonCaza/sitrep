@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Sitrep post-push hook: notify central server when changes are pushed.
+# Note: git does not have a native post-push hook. This can be invoked
+# via a git alias or wrapper script:
+#   git config alias.push-sitrep '!git push "$@" && .githooks/post-push'
+
+set -euo pipefail
+
+SITREP_URL="${SITREP_URL:-}"
+SITREP_PROJECT="${SITREP_PROJECT:-}"
+
+if [ -z "$SITREP_URL" ]; then
+    if [ -f ".sitrep.yaml" ]; then
+        SITREP_URL=$(grep 'server_url:' .sitrep.yaml | awk '{print $2}' | tr -d '"' | tr -d "'")
+        SITREP_PROJECT=$(grep 'project_id:' .sitrep.yaml | awk '{print $2}' | tr -d '"' | tr -d "'")
+    fi
+fi
+
+if [ -z "$SITREP_URL" ]; then
+    exit 0
+fi
+
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+SHA=$(git rev-parse HEAD)
+
+PAYLOAD=$(cat <<EOF
+{
+    "project_id": "${SITREP_PROJECT:-default}",
+    "branch": "$BRANCH",
+    "sha": "$SHA",
+    "event": "push"
+}
+EOF
+)
+
+curl -s -X POST "${SITREP_URL}/api/hooks/push" \
+    -H "Content-Type: application/json" \
+    -d "$PAYLOAD" \
+    --max-time 5 \
+    >/dev/null 2>&1 || true
